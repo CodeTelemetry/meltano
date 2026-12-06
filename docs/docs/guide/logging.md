@@ -55,6 +55,7 @@ A few key points to note:
    - Base keys: `timestamp`, `level`, `event`, `logger`, `logger_name`
    - Plugin subprocess keys: `string_id`
    - Plugin structured logging keys: `plugin_exception`, `metric_info`
+   - Failure and status keys, shown only when their value is not `None`: `err`, `exit_codes`, `status`. For example, a failed `meltano run` block shows why it failed.
 
    You can control this behavior using the `all_keys` and `include_keys` parameters in your logging configuration. When both `all_keys` and `include_keys` are specified,
    **`include_keys` takes precedence**. The behavior is:

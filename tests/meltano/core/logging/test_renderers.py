@@ -401,6 +401,74 @@ class TestMeltanoConsoleRenderer:
             # Extra keys (included)
             assert "foo=bar" in result
 
+    def test_failure_keys(
+        self,
+        error_formatter: PluginErrorFormatter,
+        subtests: pytest.Subtests,
+    ) -> None:
+        """Failure reasons are shown by default, but not when they are None."""
+        make_renderer = functools.partial(
+            MeltanoConsoleRenderer,
+            plugin_error_renderer=error_formatter,
+            colors=False,
+        )
+
+        def failed_block() -> dict:
+            return {
+                "event": "Block run completed",
+                "success": False,
+                "err": "Cannot start plugin: Command 'hello' could not be found.",
+                "exit_codes": {},
+            }
+
+        def successful_block() -> dict:
+            return {
+                "event": "Block run completed",
+                "success": True,
+                "err": None,
+            }
+
+        with subtests.test(msg="default, failure"):
+            result = make_renderer()(None, "error", failed_block())
+            assert "err=\"Cannot start plugin: Command 'hello'" in result
+            assert "exit_codes={}" in result
+            assert "success=" not in result
+
+        with subtests.test(msg="default, success"):
+            result = make_renderer()(None, "info", successful_block())
+            assert "err=" not in result
+            assert "success=" not in result
+
+        with subtests.test(msg="default, status"):
+            result = make_renderer()(
+                None,
+                "info",
+                {"event": "Run completed", "status": "failure"},
+            )
+            assert "status=failure" in result
+
+        with subtests.test(msg="all keys, success"):
+            result = make_renderer(all_keys=True)(None, "info", successful_block())
+            assert "err=None" in result
+            assert "success=True" in result
+
+        with subtests.test(msg="include keys, failure"):
+            result = make_renderer(include_keys={"success"})(
+                None,
+                "error",
+                failed_block(),
+            )
+            assert "err=\"Cannot start plugin: Command 'hello'" in result
+            assert "success=False" in result
+
+        with subtests.test(msg="include keys, explicit err"):
+            result = make_renderer(include_keys={"err"})(
+                None,
+                "info",
+                successful_block(),
+            )
+            assert "err=None" in result
+
     def test_console_output_from_plugin_error(
         self,
         subtests: pytest.Subtests,

@@ -335,6 +335,7 @@ class TestCliRunScratchpadOne:
             completion_event = matcher.find_first_event("Block run completed")
             assert completion_event is not None
             assert completion_event["success"]
+            assert completion_event["err"] is None
             assert completion_event["duration_seconds"] > 0
 
     @pytest.mark.backend("sqlite")
@@ -1387,6 +1388,84 @@ class TestCliRunScratchpadOne:
             assert not matcher.find_by_event("dbt done")
             assert create_subprocess_exec.call_count == 0
             assert asyncio_mock.call_count == 0
+
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.usefixtures("project", "job_logging_service")
+    def test_run_failure_reason_in_default_console_output(
+        self,
+        cli_runner,
+        utility,
+    ) -> None:
+        """A failed block explains why in the default console output (#10372)."""
+        with mock.patch("meltano.core.plugin_invoker.asyncio") as asyncio_mock:
+            asyncio_mock.create_subprocess_exec = AsyncMock()
+            result = cli_runner.invoke(cli, ["run", f"{utility.name}:hello"])
+
+        assert result.exit_code == 1
+        asyncio_mock.create_subprocess_exec.assert_not_called()
+
+        stderr = re.sub(r"\x1b\[[0-9;]+m", "", result.stderr)
+        block_line = next(
+            line for line in stderr.splitlines() if "Block run completed" in line
+        )
+        assert "[error" in block_line
+        assert "err=" in block_line
+        assert "Command 'hello' could not be found" in block_line
+        assert "exit_codes={}" in block_line
+
+        run_line = next(line for line in stderr.splitlines() if "Run completed" in line)
+        assert "status=failure" in run_line
+
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.usefixtures("project", "dbt", "job_logging_service")
+    def test_run_success_default_console_output(
+        self,
+        cli_runner,
+        dbt_process,
+    ) -> None:
+        """A successful block does not render `err=None` in the console (#10372)."""
+        invoke_async = AsyncMock(side_effect=(dbt_process,))
+        with mock.patch.object(PluginInvoker, "invoke_async", new=invoke_async):
+            result = cli_runner.invoke(cli, ["run", "dbt:run"])
+
+        assert result.exit_code == 0
+
+        stderr = re.sub(r"\x1b\[[0-9;]+m", "", result.stderr)
+        block_line = next(
+            line for line in stderr.splitlines() if "Block run completed" in line
+        )
+        assert "err=" not in block_line
+        assert "exit_codes=" not in block_line
+
+        run_line = next(line for line in stderr.splitlines() if "Run completed" in line)
+        assert "status=success" in run_line
+
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.usefixtures("use_test_log_config", "project", "job_logging_service")
+    def test_run_failure_reason_in_json_output(
+        self,
+        cli_runner,
+        utility,
+    ) -> None:
+        """Structured output keeps the failure fields unchanged (#10372)."""
+        with mock.patch("meltano.core.plugin_invoker.asyncio") as asyncio_mock:
+            asyncio_mock.create_subprocess_exec = AsyncMock()
+            result = cli_runner.invoke(cli, ["run", f"{utility.name}:hello"])
+
+        assert result.exit_code == 1
+        asyncio_mock.create_subprocess_exec.assert_not_called()
+
+        matcher = EventMatcher(result.stderr)
+        block_event = matcher.find_first_event("Block run completed")
+        assert block_event is not None
+        assert block_event["success"] is False
+        assert block_event["block_type"] == "InvokerCommand"
+        assert "Command 'hello' could not be found" in block_event["err"]
+        assert block_event["exit_codes"] == {}
+
+        run_event = matcher.find_first_event("Run completed")
+        assert run_event is not None
+        assert run_event["status"] == "failure"
 
     @pytest.mark.backend("sqlite")
     @pytest.mark.usefixtures("project")

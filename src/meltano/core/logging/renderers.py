@@ -239,6 +239,15 @@ class MeltanoConsoleRenderer(structlog.dev.ConsoleRenderer):  # noqa: TID251
         "metric_info",
     }
 
+    # Keys rendered by default only when their value is not `None`, so failure
+    # reasons (e.g. from `meltano run`) are visible without cluttering
+    # successful events with `err=None`.
+    default_keys_if_set: t.ClassVar[set[str]] = {
+        "err",
+        "exit_codes",
+        "status",
+    }
+
     def __init__(
         self,
         *args,  # noqa: ANN002
@@ -375,14 +384,13 @@ class MeltanoConsoleRenderer(structlog.dev.ConsoleRenderer):  # noqa: TID251
         # Set default plugin name if not present
         event_dict.setdefault("name", self.DEFAULT_PLUGIN_NAME)
 
-        if self._include_keys:
+        if self._include_keys or not self._all_keys:
+            keys = self.default_keys | (self._include_keys or set())
             event_dict = {
                 k: v
                 for k, v in event_dict.items()
-                if k in self.default_keys | self._include_keys
+                if k in keys or (k in self.default_keys_if_set and v is not None)
             }
-        elif not self._all_keys:
-            event_dict = {k: v for k, v in event_dict.items() if k in self.default_keys}
 
         if (
             (exc := event_dict.pop("plugin_exception", None))  # WOLOLO
