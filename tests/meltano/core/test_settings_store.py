@@ -663,6 +663,85 @@ class TestEnvStoreManager:
         subject.ensure_supported(method="get")
 
 
+class TestPilotDotenvProvenance:
+    """Grader pilot overlay for meltano/meltano#10037 (PR #10038).
+
+    Test-only. Simulates `load_dotenv(override=False)` by mirroring a `.env`
+    value into the process environment with `monkeypatch`, which restores it.
+    """
+
+    @pytest.fixture
+    def subject(self, dummy_settings_service, session):
+        manager = AutoStoreManager(dummy_settings_service, session=session, cache=False)
+        yield manager
+        manager.reset()
+
+    def _set_dotenv(self, subject, name: str, value: str) -> str:
+        setting_def = subject.find_setting(name)
+        subject.manager_for(Store.DOTENV).set(
+            name,
+            [name],
+            value,
+            setting_def=setting_def,
+        )
+        return subject.settings_service.setting_env(setting_def)
+
+    @pytest.mark.parametrize("name", ("regular", "password", "env_specific"))
+    def test_mirrored_dotenv_value_keeps_dotenv_source(
+        self,
+        subject,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        expected_store = subject.auto_store(name)
+        env_name = self._set_dotenv(subject, name, "from_dotenv")
+        before = subject.get(name)[1]
+        monkeypatch.setenv(env_name, "from_dotenv")
+
+        value, metadata = subject.get(name)
+        assert value == "from_dotenv"
+        assert metadata["source"] == Store.DOTENV
+        assert metadata["auto_store"] == expected_store == before["auto_store"]
+        assert metadata["overwritable"] is before["overwritable"]
+
+    @pytest.mark.parametrize("name", ("regular", "password", "env_specific"))
+    def test_env_store_selection_unchanged(
+        self,
+        subject,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        before = subject.auto_store(name)
+        env_name = self._set_dotenv(subject, name, "from_dotenv")
+        monkeypatch.setenv(env_name, "from_dotenv")
+        assert subject.auto_store(name) == before
+
+    def test_shell_value_overrides_dotenv_value(
+        self,
+        subject,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        env_name = self._set_dotenv(subject, "regular", "from_dotenv")
+        monkeypatch.setenv(env_name, "from_shell")
+
+        value, metadata = subject.get("regular")
+        assert value == "from_shell"
+        assert metadata["source"] == Store.ENV
+
+    def test_shell_only_value_still_env_source(
+        self,
+        subject,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        setting_def = subject.find_setting("regular")
+        env_name = subject.settings_service.setting_env(setting_def)
+        monkeypatch.setenv(env_name, "from_shell")
+
+        value, metadata = subject.get("regular")
+        assert value == "from_shell"
+        assert metadata["source"] == Store.ENV
+
+
 class TestDotEnvStoreManager:
     @pytest.fixture
     def subject(self, dummy_settings_service) -> DotEnvStoreManager:

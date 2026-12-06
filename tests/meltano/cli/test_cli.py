@@ -28,6 +28,7 @@ from meltano.core.error import EmptyMeltanoFileException, MeltanoError
 from meltano.core.logging.utils import setup_logging
 from meltano.core.project import PROJECT_ENVIRONMENT_ENV, PROJECT_READONLY_ENV, Project
 from meltano.core.project_settings_service import ProjectSettingsService
+from meltano.core.settings_store import SettingValueStore
 from meltano.core.version_check import PYPI_URL, VersionCheckResult
 
 if t.TYPE_CHECKING:
@@ -452,6 +453,91 @@ class TestCli:
             result = cli_runner.invoke(cli, [option_name, value, "dragon"])
             assert result.exit_code == 0, result.exception
             assert ProjectSettingsService.config_override[setting_name] == value
+
+
+class TestPilotDotenvVisibility:
+    """Grader pilot overlay for meltano/meltano#10037 (PR #10038).
+
+    Test-only. Uses harmless fake variables, no cloud SDK or network. The
+    whole `os.environ` is snapshotted and restored around each CLI call.
+    """
+
+    DOTENV_ONLY = "MELTANO_PILOT_10038_DOTENV_ONLY"
+    SHELL_WINS = "MELTANO_PILOT_10038_SHELL_WINS"
+    BUFFER_ENV = "MELTANO_ELT_BUFFER_SIZE"
+
+    @pytest.fixture
+    def pilot_project(
+        self,
+        tmp_path: Path,
+        project_init_service: ProjectInitService,
+    ) -> t.Generator[Project, None, None]:
+        os.chdir(tmp_path)
+        project = project_init_service.init(activate=False)
+        Project._default = None
+        project.root.joinpath(".env").write_text(
+            f"{self.DOTENV_ONLY}=from_dotenv\n"
+            f"{self.SHELL_WINS}=from_dotenv\n"
+            f"{self.BUFFER_ENV}=12345\n",
+        )
+        try:
+            yield project
+        finally:
+            Project.deactivate()
+            shutil.rmtree(project.root)
+
+    def _invoke(self, cli_runner: MeltanoCliRunner, project: Project) -> None:
+        with cd(project.root):
+            assert_cli_runner(cli_runner.invoke(cli, ("dragon",)))
+
+    def test_dotenv_only_key_reaches_os_environ(
+        self,
+        cli_runner: MeltanoCliRunner,
+        pilot_project: Project,
+    ) -> None:
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(self.DOTENV_ONLY, None)
+            self._invoke(cli_runner, pilot_project)
+            # Compare a local value so a failure never prints os.environ.
+            seen = os.environ.get(self.DOTENV_ONLY)
+            assert seen == "from_dotenv"
+        restored = self.DOTENV_ONLY in os.environ
+        assert restored is False
+
+    def test_shell_value_overrides_dotenv_in_os_environ(
+        self,
+        cli_runner: MeltanoCliRunner,
+        pilot_project: Project,
+    ) -> None:
+        with mock.patch.dict(os.environ, {self.SHELL_WINS: "from_shell"}):
+            self._invoke(cli_runner, pilot_project)
+            seen = os.environ.get(self.SHELL_WINS)
+            assert seen == "from_shell"
+
+    def test_dotenv_setting_source_stays_dotenv(
+        self,
+        cli_runner: MeltanoCliRunner,
+        pilot_project: Project,
+    ) -> None:
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(self.BUFFER_ENV, None)
+            self._invoke(cli_runner, pilot_project)
+            settings = ProjectSettingsService(Project(pilot_project.root))
+            value, source = settings.get_with_source("elt.buffer_size")
+            assert value == 12345
+            assert source == SettingValueStore.DOTENV
+
+    def test_shell_setting_overrides_dotenv_setting(
+        self,
+        cli_runner: MeltanoCliRunner,
+        pilot_project: Project,
+    ) -> None:
+        with mock.patch.dict(os.environ, {self.BUFFER_ENV: "999"}):
+            self._invoke(cli_runner, pilot_project)
+            settings = ProjectSettingsService(Project(pilot_project.root))
+            value, source = settings.get_with_source("elt.buffer_size")
+            assert value == 999
+            assert source == SettingValueStore.ENV
 
 
 def _get_dummy_logging_config(*, colors=True):
